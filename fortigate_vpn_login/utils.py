@@ -6,20 +6,15 @@
     Helper methods for fortigate_vpn_login
 """
 import os
-import base64
-import hashlib
 import psutil
-import socket
-import ssl
 import subprocess
 import re
 from typing import Optional
 from shutil import which
 from pathlib import Path
 from enum import Enum, auto
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
 from fortigate_vpn_login import logger
+from fortigate_vpn_login.tls import refresh_pins, TLSRefreshError
 
 
 class VPNStatus(Enum):
@@ -124,7 +119,7 @@ def get_openconnect_pid(pid_file: str) -> int:
 
 def get_gateway_cert_hash(host: str, port: int = 443) -> Optional[str]:
     """
-    Fetches the TLS certificate presented by the VPN gateway and returns its public-key
+    Verifies the TLS certificate presented by the VPN gateway and returns its public-key
     fingerprint in the `pin-sha256:` form understood by `openconnect --servercert` (and
     NetworkManager's `vpn.secrets.gwcert`).
 
@@ -139,31 +134,14 @@ def get_gateway_cert_hash(host: str, port: int = 443) -> Optional[str]:
         str|Optional: `pin-sha256:<base64>` digest of the certificate's SubjectPublicKeyInfo,
         or None on failure.
     """
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    # we only want to read the presented certificate, not validate the chain
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-
+    # Share the same CA-verified pin derivation as automatic certificate refresh.
+    # IPv6 literals need brackets in an HTTPS origin.
+    hostname = '[%s]' % host if ':' in host and not host.startswith('[') else host
     try:
-        with socket.create_connection((host, port), timeout=10) as sock:
-            with context.wrap_socket(sock, server_hostname=host) as ssock:
-                der_cert = ssock.getpeercert(binary_form=True)
-    except OSError as e:
-        logger.debug(f"Could not fetch gateway certificate from {host}:{port}: {e}")
+        return refresh_pins('https://%s:%d' % (hostname, port)).server_cert
+    except TLSRefreshError as e:
+        logger.debug(f"Could not verify gateway certificate from {host}:{port}: {e}")
         return None
-
-    if not der_cert:
-        logger.debug(f"No certificate returned by {host}:{port}")
-        return None
-
-    spki = x509.load_der_x509_certificate(der_cert).public_key().public_bytes(
-        serialization.Encoding.DER,
-        serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    pin = base64.b64encode(hashlib.sha256(spki).digest()).decode("ascii")
-    cert_hash = f"pin-sha256:{pin}"
-    logger.debug(f"Gateway certificate hash for {host}:{port}: {cert_hash}")
-    return cert_hash
 
 
 def check_openconnect_version(openconnect_path: Path) -> bool:
@@ -177,6 +155,9 @@ def check_openconnect_version(openconnect_path: Path) -> bool:
     Returns:
         bool: True if compatible. False if not.
     """
+    if openconnect_path is None:
+        return False
+
     env = os.environ.copy()
     env['LC_ALL'] = 'C'
     process = subprocess.run([openconnect_path, '--version'], env=env, capture_output=True)
@@ -192,6 +173,8 @@ def check_openconnect_version(openconnect_path: Path) -> bool:
 
     # openconnect fortinet support
     match = re.search(r'^Supported protocols: (.*?)$', output, re.MULTILINE)
+    if not match:
+        return False
     openconnect_supported_protocols = match.group(1)
     openconnect_supported_protocols = openconnect_supported_protocols.replace("(default)", "")
     openconnect_supported_protocols = [x.strip() for x in openconnect_supported_protocols.split(',')]
