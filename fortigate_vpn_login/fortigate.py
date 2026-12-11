@@ -12,6 +12,10 @@ from bs4 import BeautifulSoup
 from typing import Optional
 from fortigate_vpn_login import logger
 
+# The gateway rejects non-browser/non-FortiClient User-Agents (e.g. python-requests) with 403,
+# so present ourselves the same way FortiClient does.
+USER_AGENT = 'Mozilla/5.0 SV1'
+
 
 class Fortigate(object):
     """
@@ -27,6 +31,8 @@ class Fortigate(object):
         self.xml_config = None
         self.json_config = None
         self.url = url
+        self.session = requests.Session()
+        self.session.headers['User-Agent'] = USER_AGENT
 
     def connect_saml(self) -> Optional[str]:
         """
@@ -37,7 +43,7 @@ class Fortigate(object):
         """
         try:
             logger.debug(f"Requesting: {self.url}/remote/saml/start?redirect=1")
-            response = requests.get(url=f"{self.url}/remote/saml/start?redirect=1", timeout=10)
+            response = self.session.get(url=f"{self.url}/remote/saml/start?redirect=1", timeout=10)
 
         except requests.exceptions.MissingSchema as e:
             print(f"ERROR: Invalid forti_url option: {self.url}, should be something like: "
@@ -71,15 +77,17 @@ class Fortigate(object):
         Returns:
             str|Optional: The `SVPNCOOKIE` returned from the vpn server.
         """
-        response = requests.get(url=f"{self.url}/remote/saml/auth_id?id={auth_id}", timeout=10)
+        response = self.session.get(url=f"{self.url}/remote/saml/auth_id?id={auth_id}", timeout=10)
         if response.status_code == 200:
             cookies = response.cookies.get_dict()
             logger.debug(f"Returned cookies: {cookies}")
             try:
                 return cookies['SVPNCOOKIE']
             except KeyError:
+                print('ERROR: Server did not return SVPNCOOKIE for the SAML auth id.')
                 return None
         else:
+            print(f"ERROR: Server returned HTTP {response.status_code} when exchanging the SAML auth id for a cookie.")
             return None
 
     def get_xml_config(self) -> str:
@@ -90,7 +98,7 @@ class Fortigate(object):
             str: a XML with the vpn configuration
         """
         if self.xml_config is None:
-            response = requests.get(url=f"{self.url}/remote/fortisslvpn_xml", timeout=5)
+            response = self.session.get(url=f"{self.url}/remote/fortisslvpn_xml", timeout=5)
             self.xml_config = response.text
 
         logger.debug(f"VPN XML configuration: {self.xml_config}")

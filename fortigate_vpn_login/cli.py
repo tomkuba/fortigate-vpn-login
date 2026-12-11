@@ -150,6 +150,8 @@ def main() -> int:
         return 1
 
     cookie_svpn = fortigate.get_cookie(auth_id)
+    if not cookie_svpn:
+        return 1
 
     # pin the gateway certificate presented right now instead of a hardcoded fingerprint that
     # breaks on every certificate renewal
